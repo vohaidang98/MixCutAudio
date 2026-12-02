@@ -1,0 +1,16 @@
+# Bản build và file nhị phân (đưa lên GitHub Releases, không đưa vào git)
+bin/
+tools/
+_internal/
+build/
+dist/
+__pycache__/
+*.pyc
+*.exe
+*.spec
+
+# Bí mật
+*.key
+.env
+MA_KICH_HOAT*
+*.sha256
