@@ -2,13 +2,17 @@
 
 import os
 import tkinter as tk
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
 from tkinter import filedialog, messagebox, ttk
 
+from tkinterdnd2 import DND_FILES, TkinterDnD
+
 from batch import Job, run_batch
 
 
+VERSION = "1.1.0"
 BG = "#11161B"
 PANEL = "#192128"
 FIELD = "#12191F"
@@ -51,6 +55,22 @@ def button(parent, text, command, *, primary=False):
         highlightthickness=1, highlightbackground=ACCENT if primary else INPUT_BORDER,
         highlightcolor=ACCENT, takefocus=True,
     )
+
+
+def register_drop(widget, handler):
+    """Register `widget` and every descendant as a file-drop target.
+
+    A native OS drop only fires on the exact child window under the cursor, so a
+    plain Frame isn't enough — children stacked on top of it must each register too
+    for the whole visual area (a card, a panel) to feel droppable anywhere on it.
+    """
+    try:
+        widget.drop_target_register(DND_FILES)
+        widget.dnd_bind("<<Drop>>", handler)
+    except tk.TclError:
+        pass
+    for child in widget.winfo_children():
+        register_drop(child, handler)
 
 
 def entry(parent, variable, width=12):
@@ -113,7 +133,7 @@ class JobCard:
         self.result.columnconfigure(0, weight=1)
         self.detail = label(self.result, fg=MUTED, justify="left")
         self.detail.grid(row=0, column=0, sticky="ew")
-        self.open_button = button(self.result, "Mở thư mục xuất", self.open_output)
+        self.open_button = button(self.result, "Mở thư mục chứa file", self.open_output)
         self.view.bind("<Configure>", self.resize_detail)
         self.result_space = frame(self.view)
         self.result_space.pack(fill="x", pady=(0, 4))
@@ -125,6 +145,10 @@ class JobCard:
         self.add_segment(focus=False)
         self.filename.trace_add("write", self.mark_edited)
         self.folder.trace_add("write", self.mark_edited)
+        register_drop(self.view, self.on_drop)
+
+    def on_drop(self, event):
+        self.app.import_dropped_files(self.app.tk.splitlist(event.data), target_job=self)
 
     def resize_detail(self, event):
         self.update_detail_width(event.width)
@@ -215,10 +239,10 @@ class JobCard:
                 messagebox.showerror("Không mở được thư mục xuất", str(error), parent=self.app)
 
 
-class MixCutApp(tk.Tk):
+class MixCutApp(TkinterDnD.Tk):
     def __init__(self):
         super().__init__()
-        self.title("MixCut Audio")
+        self.title(f"MixCut Audio {VERSION}")
         self.configure(bg=BG)
         width = min(1140, self.winfo_screenwidth() - 60)
         height = min(760, self.winfo_screenheight() - 100)
@@ -248,7 +272,10 @@ class MixCutApp(tk.Tk):
                              capstyle="round")
         heading = frame(masthead, BG)
         heading.pack(side="left")
-        label(heading, "MixCut Audio", size=20, bold=True).pack(anchor="w")
+        title_row = frame(heading, BG)
+        title_row.pack(anchor="w")
+        label(title_row, "MixCut Audio", size=20, bold=True).pack(side="left")
+        label(title_row, f"v{VERSION}", size=10, fg=MUTED).pack(side="left", padx=(8, 0), pady=(7, 0))
         label(heading, "Cắt bỏ nhiều đoạn và nối phần còn lại thành MP3.", fg=MUTED).pack(anchor="w")
         tk.Frame(self, bg=BORDER, height=1).pack(fill="x")
 
@@ -266,6 +293,7 @@ class MixCutApp(tk.Tk):
         self.count_label.pack(side="left", padx=12)
         self.add_file_button = button(left_head, "+ Thêm file", self.add_job)
         self.add_file_button.pack(side="right")
+        label(left, "hoặc kéo-thả file MP3 vào danh sách bên dưới", fg=MUTED).pack(anchor="w", pady=(0, 8))
 
         list_view = frame(left, BG)
         list_view.pack(fill="both", expand=True)
@@ -281,14 +309,17 @@ class MixCutApp(tk.Tk):
         self.cards.bind("<Configure>", self.sync_scroll_region)
         self.canvas.bind("<Configure>", self.fit_cards)
         self.bind_all("<MouseWheel>", self.scroll_cards, add="+")
-        self.empty = label(self.cards, "Chọn Thêm file để bắt đầu.", size=12, fg=MUTED)
+        self.empty = label(self.cards, "Chọn + Thêm file hoặc kéo-thả MP3 vào đây để bắt đầu.",
+                           size=12, fg=MUTED)
+        register_drop(self.canvas, self.on_drop_list)
+        register_drop(self.cards, self.on_drop_list)
 
         right = frame(body, BG)
         right.grid(row=0, column=1, sticky="ns")
         safe = frame(right, SAFE_BG, outlined=True)
         safe.pack(fill="x", pady=(0, 12))
-        label(safe, "File gốc được bảo vệ", size=12, bold=True, fg=ACCENT).pack(anchor="w", padx=14, pady=(12, 2))
-        label(safe, "Bản cắt được lưu trong thư mục\nMixCut-output cạnh file nguồn.",
+        label(safe, "Ghi đè file gốc", size=12, bold=True, fg=ACCENT).pack(anchor="w", padx=14, pady=(12, 2))
+        label(safe, "Cắt xong sẽ GHI ĐÈ thẳng lên đúng\nfile MP3 gốc, không tạo bản sao.",
               fg=TEXT, justify="left").pack(anchor="w", padx=14, pady=(0, 12))
         log_panel = frame(right, outlined=True)
         log_panel.pack(fill="both", expand=True)
@@ -370,6 +401,31 @@ class MixCutApp(tk.Tk):
         job.view.destroy()
         self.refresh_jobs()
         self.add_file_button.focus_set()
+
+    def on_drop_list(self, event):
+        self.import_dropped_files(self.tk.splitlist(event.data))
+
+    def import_dropped_files(self, paths, target_job=None):
+        files = [Path(p) for p in paths if Path(p).is_file() and Path(p).suffix.lower() == ".mp3"]
+        if not files:
+            messagebox.showwarning("Không phải MP3", "Chỉ hỗ trợ kéo-thả file .mp3 vào đây.", parent=self)
+            return
+        remaining = files
+        if target_job is not None:
+            self._fill_job(target_job, remaining[0])
+            remaining = remaining[1:]
+        elif len(self.jobs) == 1 and not self.jobs[0].folder.get().strip() \
+                and not self.jobs[0].filename.get().strip():
+            self._fill_job(self.jobs[0], remaining[0])
+            remaining = remaining[1:]
+        for path in remaining:
+            self._fill_job(self.add_job(focus=False), path)
+        last = target_job or self.jobs[-1]
+        self.after_idle(self.show_widget, last.folder_entry)
+
+    def _fill_job(self, job, path):
+        job.folder.set(str(path.parent))
+        job.filename.set(path.name)
 
     def refresh_jobs(self):
         for index, job in enumerate(self.jobs, 1):

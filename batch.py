@@ -1,11 +1,10 @@
-"""Run independent MP3 jobs and publish only complete, newly named outputs."""
+"""Run independent MP3 jobs and overwrite the source file with the cut result."""
 
 import math
 import os
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from itertools import count
 from pathlib import Path
 
 from cutter import cut_segments, find_file, parse_timestamp
@@ -42,21 +41,6 @@ def read_ranges(segments):
     return ranges
 
 
-def publish_new_mp3(staged, folder, source):
-    """An existing destination is never replaced, including on concurrent runs."""
-    for number in count(1):
-        filename = source.name if number == 1 else f"{source.stem} ({number}){source.suffix}"
-        destination = folder / filename
-        try:
-            if os.name == "nt":
-                os.rename(staged, destination)
-            else:
-                os.link(staged, destination)
-        except FileExistsError:
-            continue
-        return destination
-
-
 def run_job(job):
     folder_text = job.folder.strip()
     filename = job.filename.strip()
@@ -69,15 +53,12 @@ def run_job(job):
 
     source = find_file(folder_text, filename)
     ranges = read_ranges(job.segments)
-
     source_folder = source.parent.resolve()
-    output_folder = source_folder / "MixCut-output"
-    output_folder.mkdir(exist_ok=True)
-    if output_folder.resolve() != output_folder:
-        raise ValueError("Thư mục MixCut-output đang chuyển hướng. Hãy kiểm tra lại thư mục này.")
 
-    # cutter.py supplies FFmpeg's -y flag. Give it only a new, private staging path.
-    with tempfile.TemporaryDirectory(prefix=".mixcut-", dir=output_folder) as staging:
+    # Stage the result next to the source so the final step is an atomic,
+    # same-volume rename: the original is never left half-written, even if
+    # FFmpeg crashes or the process is killed mid-cut.
+    with tempfile.TemporaryDirectory(prefix=".mixcut-", dir=source_folder) as staging:
         staged = Path(staging) / "result.mp3"
         try:
             cut_segments(source, ranges, staged)
@@ -87,7 +68,8 @@ def run_job(job):
             raise ValueError("FFmpeg/FFprobe đã quá thời gian xử lý file.") from error
         if not staged.is_file() or not staged.stat().st_size:
             raise RuntimeError("FFmpeg chưa tạo được file MP3 kết quả.")
-        return publish_new_mp3(staged, output_folder, source)
+        os.replace(staged, source)
+    return source
 
 
 def run_batch(jobs, emit):
